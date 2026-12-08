@@ -27,7 +27,7 @@ class Meta4ResponseImportWizard(models.TransientModel):
         return [v for v in (value[:-1], value[:-2], value) if v]
 
     def _parse_file(self, content):
-        """Devuelve (período 'AAAAMM' o None, {cuil: datos}) del TXT de META 4.
+        """Devuelve (período 'AAAAMM' o None, {cuil: datos}, repetidas) del TXT de META 4.
 
         Ancho fijo, una línea por afiliado y concepto:
           [0:13]    ID/BENEFICIO + uno o dos dígitos del organismo
@@ -49,10 +49,17 @@ class Meta4ResponseImportWizard(models.TransientModel):
 
         periodo = None
         by_cuil = {}
+        vistas, repetidas = set(), []
         for line in text.splitlines():
             tail = _digits(line[143:])
             if len(tail) != 19:
                 continue
+            # Una línea idéntica a otra no es un segundo concepto: se toma una
+            # vez y se advierte
+            if line.rstrip() in vistas:
+                repetidas.append(('%s %s' % (line[33:73].strip(), line[73:113].strip())).strip())
+                continue
+            vistas.add(line.rstrip())
             cuil = tail[8:]
             periodo = periodo or tail[:6]
             entry = by_cuil.setdefault(cuil, {
@@ -64,7 +71,7 @@ class Meta4ResponseImportWizard(models.TransientModel):
             })
             # Si un afiliado viene en más de un concepto, se suman
             entry['descontado'] += _parse_amount(line[19:33])
-        return periodo, by_cuil
+        return periodo, by_cuil, repetidas
 
 
 class Meta4ResponseImportPreview(models.TransientModel):

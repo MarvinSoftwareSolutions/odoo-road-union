@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 import base64
+import re
+import unicodedata
 from datetime import datetime
 from io import BytesIO
 
@@ -15,6 +17,14 @@ MONTH_SELECTION = [
 
 def _digits(value):
     return ''.join(ch for ch in str(value or '') if ch.isdigit())
+
+
+def _norm_name(value):
+    """'Sosa de Agüero, Nélida' -> 'SOSA DE AGUERO NELIDA', para comparar
+    nombres que vienen de fuentes distintas."""
+    text = unicodedata.normalize('NFKD', str(value or ''))
+    text = ''.join(ch for ch in text if not unicodedata.combining(ch)).upper()
+    return ' '.join(re.sub(r'[^A-Z0-9]+', ' ', text).split())
 
 
 def _parse_amount(value):
@@ -66,6 +76,7 @@ class CajaResponseImportWizard(models.TransientModel):
     total_confirmadas = fields.Integer(string='Cuenta confirmada (no se toca)', readonly=True)
     total_no_match = fields.Integer(string='Sin afiliado', readonly=True)
     total_descontado = fields.Float(string='Total descontado', readonly=True)
+    warning_message = fields.Text(string='Advertencias', readonly=True)
 
     result_message = fields.Text(string='Resultado', readonly=True)
 
@@ -80,7 +91,9 @@ class CajaResponseImportWizard(models.TransientModel):
         return [value] if value else []
 
     def _parse_file(self, content):
-        """Devuelve (período 'AAAAMM' o None, {cuil: datos}) del Excel de la Caja.
+        """Devuelve (período 'AAAAMM' o None, {cuil: datos}, repetidas) del
+        Excel de la Caja. `repetidas` son los nombres de las filas idénticas
+        a una anterior, que no se suman.
 
         Columnas: Período | Código AIL | Nro Transacción | Nro Operación |
                   Beneficio | Nombre | Cuil | Descontado | Solicitado | Estado
@@ -93,12 +106,20 @@ class CajaResponseImportWizard(models.TransientModel):
         wb = openpyxl.load_workbook(BytesIO(content), data_only=True)
         periodo = None
         by_cuil = {}
+        vistas, repetidas = set(), []
         for row in wb.active.iter_rows(min_row=2, values_only=True):
             if not row or all(v is None for v in row):
                 continue
             cuil = _digits(row[6])
             if not cuil:
                 continue
+            # Una fila idéntica a otra (mismo código, operación e importes) no
+            # es un segundo descuento: se toma una vez y se advierte
+            clave = tuple('' if v is None else str(v).strip() for v in row[:10])
+            if clave in vistas:
+                repetidas.append(str(row[5] or cuil).strip())
+                continue
+            vistas.add(clave)
             periodo = periodo or _digits(row[0])
             entry = by_cuil.setdefault(cuil, {
                 'nombre': str(row[5] or '').strip(),
@@ -110,7 +131,24 @@ class CajaResponseImportWizard(models.TransientModel):
             # se suman
             entry['descontado'] += _parse_amount(row[7])
             entry['solicitado'] += _parse_amount(row[8])
-        return periodo, by_cuil
+        return periodo, by_cuil, repetidas
+
+    def _affiliates_by_name(self):
+        """Afiliados por nombre normalizado, en los dos órdenes: los organismos
+        informan "APELLIDO NOMBRE" y acá se guarda "Nombre Apellido". Un nombre
+        que comparten dos afiliados no identifica a ninguno."""
+        index, ambiguos = {}, set()
+        for affiliate in self.env['affiliation.affiliate'].search([]):
+            first, last = affiliate.first_name or '', affiliate.last_name or ''
+            for clave in {_norm_name('%s %s' % (last, first)), _norm_name('%s %s' % (first, last))}:
+                if not clave:
+                    continue
+                if clave in index and index[clave] != affiliate:
+                    ambiguos.add(clave)
+                index[clave] = affiliate
+        for clave in ambiguos:
+            index.pop(clave)
+        return index
 
     def action_parse_file(self):
         """Paso 1 -> 2: parsear el archivo de respuesta y armar el preview."""
@@ -118,7 +156,7 @@ class CajaResponseImportWizard(models.TransientModel):
         if not self.file_data:
             raise UserError(_('Debe seleccionar el archivo de respuesta.'))
 
-        periodo, by_cuil = self._parse_file(base64.b64decode(self.file_data))
+        periodo, by_cuil, repetidas = self._parse_file(base64.b64decode(self.file_data))
         if not by_cuil:
             raise UserError(_('No se encontraron filas con CUIL en el archivo.'))
 
@@ -136,17 +174,26 @@ class CajaResponseImportWizard(models.TransientModel):
         self.preview_line_ids.unlink()
         counters = {'ok': 0, 'sin_cuenta': 0, 'confirmada': 0, 'no_match': 0}
         total_descontado = 0.0
+        por_nombre = None
+        solo_por_nombre = []
         for cuil, entry in by_cuil.items():
+            match_by = 'cuil'
             affiliate = Affiliate.search(
                 [('vat', 'in', [cuil, '%s-%s-%s' % (cuil[:2], cuil[2:10], cuil[10:])])],
                 limit=1)
             for id_benefit in self._id_benefit_candidates(entry.get('id_benefit')):
                 if affiliate:
                     break
+                match_by = 'id_benefit'
                 affiliate = Affiliate.search(
                     [('id_benefit', '=', id_benefit)], limit=1)
             if not affiliate:
-                affiliate = Affiliate.search([('name', '=', entry['nombre'])], limit=1)
+                if por_nombre is None:
+                    por_nombre = self._affiliates_by_name()
+                match_by = 'nombre'
+                affiliate = por_nombre.get(_norm_name(entry['nombre']), Affiliate)
+                if affiliate:
+                    solo_por_nombre.append(entry['nombre'])
             account = affiliate and Account.search([
                 ('affiliate_id', '=', affiliate.id),
                 ('date_month', '=', self.date_month),
@@ -173,7 +220,21 @@ class CajaResponseImportWizard(models.TransientModel):
                 'descontado': entry['descontado'],
                 'solicitado': entry['solicitado'],
                 'status': status,
+                'match_by': match_by if affiliate else False,
             })
+
+        avisos = []
+        if repetidas:
+            avisos.append(_(
+                'El archivo trae %(n)s línea(s) idéntica(s) a otra, que se tomaron '
+                'una sola vez: %(quienes)s. Si correspondía sumarlas, corregí el '
+                'importe a mano en la cuenta del afiliado.'
+            ) % {'n': len(repetidas), 'quienes': ', '.join(repetidas)})
+        if solo_por_nombre:
+            avisos.append(_(
+                'Identificados solo por nombre, porque no tienen CUIL cargado o no '
+                'coincide: %(quienes)s. Revisá que sean la persona correcta.'
+            ) % {'quienes': ', '.join(solo_por_nombre)})
 
         self.write({
             'state': 'step2',
@@ -182,6 +243,7 @@ class CajaResponseImportWizard(models.TransientModel):
             'total_confirmadas': counters['confirmada'],
             'total_no_match': counters['no_match'],
             'total_descontado': total_descontado,
+            'warning_message': '\n\n'.join(avisos) or False,
         })
         return self._reopen()
 
@@ -212,7 +274,8 @@ class CajaResponseImportWizard(models.TransientModel):
                 'saldo final y pasa al mes siguiente.'
             ) % {'updated': updated, 'month': self.date_month,
                  'year': self.date_year, 'skipped': skipped,
-                 'source': self._source_label},
+                 'source': self._source_label}
+            + ('\n\n' + self.warning_message if self.warning_message else ''),
         })
         return self._reopen()
 
@@ -249,6 +312,11 @@ class CajaResponseImportPreview(models.TransientModel):
         ('confirmada', 'Cuenta confirmada'),
         ('no_match', 'Sin afiliado'),
     ], string='Estado')
+    match_by = fields.Selection([
+        ('cuil', 'CUIL'),
+        ('id_benefit', 'ID/BENEFICIO'),
+        ('nombre', 'Nombre'),
+    ], string='Identificado por')
 
     @api.depends('descontado', 'solicitado')
     def _compute_diferencia(self):

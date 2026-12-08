@@ -39,6 +39,10 @@
                         <field name="total_no_match"/>
                     </group>
                 </group>
+                <div class="alert alert-warning" role="alert"
+                     attrs="{'invisible': ['|', ('state', '!=', 'step2'), ('warning_message', '=', False)]}">
+                    <field name="warning_message" nolabel="1" readonly="1"/>
+                </div>
                 <field name="preview_line_ids" attrs="{'invisible': [('state', '!=', 'step2')]}">
                     <tree create="false" delete="false" editable="bottom"
                           decoration-success="status == 'ok'"
@@ -47,6 +51,7 @@
                         <field name="cuil" readonly="1"/>
                         <field name="nombre_archivo" readonly="1"/>
                         <field name="affiliate_id" readonly="1"/>
+                        <field name="match_by" readonly="1"/>
                         <field name="descontado" readonly="1" sum="Total"/>
                         <field name="status" readonly="1"/>
                         <field name="account_id" invisible="1"/>
