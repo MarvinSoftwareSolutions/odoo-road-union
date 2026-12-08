@@ -187,7 +187,7 @@ class CajaResponseImportWizard(models.TransientModel):
 
         # 1) A quién corresponde cada fila
         por_nombre = None
-        solo_por_nombre, otro_cuil = [], []
+        otro_cuil = []
         lines = []
         for cuil, entry in by_cuil.items():
             match_by = 'cuil'
@@ -205,9 +205,7 @@ class CajaResponseImportWizard(models.TransientModel):
                     por_nombre = self._affiliates_by_name()
                 match_by = 'nombre'
                 affiliate, otros = self._match_by_name(por_nombre, entry['nombre'])
-                if affiliate:
-                    solo_por_nombre.append(entry['nombre'])
-                elif otros:
+                if not affiliate and otros:
                     otro_cuil.append(_('%(nombre)s (CUIL %(cuil)s en el archivo; '
                                        '%(ficha)s en la ficha)') % {
                         'nombre': entry['nombre'], 'cuil': cuil,
@@ -226,6 +224,8 @@ class CajaResponseImportWizard(models.TransientModel):
                                   < self._MATCH_PRIORITY[actual['match_by']]):
                 elegida[line['affiliate'].id] = line
         mismo_afiliado = []
+        solo_por_nombre = [line['entry']['nombre'] for line in elegida.values()
+                           if line['match_by'] == 'nombre']
 
         # 3) Estado de cada fila
         self.preview_line_ids.unlink()
