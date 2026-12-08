@@ -494,8 +494,10 @@ class AffiliatePaymentAccount(models.Model):
             month = today.strftime('%m')
             year = str(today.year)
         
+        # Un dado de baja (renuncia, fallecimiento) no genera descuentos nuevos
         affiliates = self.env['affiliation.affiliate'].search([
-            ('active', '=', True)
+            ('active', '=', True),
+            ('state', 'not in', self.STATES_WITHOUT_ACCOUNT),
         ])
         
         created_count = 0
@@ -585,9 +587,17 @@ class AffiliatePaymentAccount(models.Model):
             return {}
         return {f: previous[f] for f in self.COPYABLE_SERVICE_FIELDS if previous[f]}
 
+    # Estados de afiliación a los que no se les abre cuenta mensual. Se
+    # excluyen las bajas en vez de exigir "afiliado": un padrón importado queda
+    # en el estado inicial sin pasar por el circuito de afiliación.
+    STATES_WITHOUT_ACCOUNT = ('disaffiliated', 'historical')
+
     @api.model
     def create_record_for_new_affiliate(self, affiliate_id):
         """Crea un registro para un nuevo afiliado en el mes actual."""
+        affiliate = self.env['affiliation.affiliate'].browse(affiliate_id)
+        if affiliate.state in self.STATES_WITHOUT_ACCOUNT:
+            return self.browse()
         today = datetime.now()
         month = today.strftime('%m')
         year = str(today.year)
