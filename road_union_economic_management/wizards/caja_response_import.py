@@ -69,25 +69,31 @@ class CajaResponseImportWizard(models.TransientModel):
 
     result_message = fields.Text(string='Resultado', readonly=True)
 
-    def action_parse_file(self):
-        """Paso 1 -> 2: parsear el Excel de la Caja y armar el preview."""
-        self.ensure_one()
-        if not self.file_data:
-            raise UserError(_('Debe seleccionar el archivo Excel de la Caja.'))
+    # Lo que cambia entre organismos (el wizard de META 4 hereda de este y
+    # redefine estos tres atributos y _parse_file)
+    _target_field = 'pension_fund'
+    _source_label = 'la Caja'
+    _preview_model = 'caja.response.import.preview'
+
+    def _id_benefit_candidates(self, value):
+        """ID/BENEFICIO a probar, en orden, a partir del dato del archivo."""
+        return [value] if value else []
+
+    def _parse_file(self, content):
+        """Devuelve (período 'AAAAMM' o None, {cuil: datos}) del Excel de la Caja.
+
+        Columnas: Período | Código AIL | Nro Transacción | Nro Operación |
+                  Beneficio | Nombre | Cuil | Descontado | Solicitado | Estado
+        """
         try:
             import openpyxl
         except ImportError:
             raise UserError(_('La librería openpyxl no está instalada.'))
 
-        wb = openpyxl.load_workbook(BytesIO(base64.b64decode(self.file_data)),
-                                    data_only=True)
-        ws = wb.active
-
-        # Columnas: Período | Código AIL | Nro Transacción | Nro Operación |
-        #           Beneficio | Nombre | Cuil | Descontado | Solicitado | Estado
+        wb = openpyxl.load_workbook(BytesIO(content), data_only=True)
         periodo = None
         by_cuil = {}
-        for row in ws.iter_rows(min_row=2, values_only=True):
+        for row in wb.active.iter_rows(min_row=2, values_only=True):
             if not row or all(v is None for v in row):
                 continue
             cuil = _digits(row[6])
@@ -96,6 +102,7 @@ class CajaResponseImportWizard(models.TransientModel):
             periodo = periodo or _digits(row[0])
             entry = by_cuil.setdefault(cuil, {
                 'nombre': str(row[5] or '').strip(),
+                'id_benefit': '',
                 'descontado': 0.0,
                 'solicitado': 0.0,
             })
@@ -103,7 +110,15 @@ class CajaResponseImportWizard(models.TransientModel):
             # se suman
             entry['descontado'] += _parse_amount(row[7])
             entry['solicitado'] += _parse_amount(row[8])
+        return periodo, by_cuil
 
+    def action_parse_file(self):
+        """Paso 1 -> 2: parsear el archivo de respuesta y armar el preview."""
+        self.ensure_one()
+        if not self.file_data:
+            raise UserError(_('Debe seleccionar el archivo de respuesta.'))
+
+        periodo, by_cuil = self._parse_file(base64.b64decode(self.file_data))
         if not by_cuil:
             raise UserError(_('No se encontraron filas con CUIL en el archivo.'))
 
@@ -116,7 +131,7 @@ class CajaResponseImportWizard(models.TransientModel):
 
         Affiliate = self.env['affiliation.affiliate']
         Account = self.env['affiliate.payment_account']
-        Preview = self.env['caja.response.import.preview']
+        Preview = self.env[self._preview_model]
 
         self.preview_line_ids.unlink()
         counters = {'ok': 0, 'sin_cuenta': 0, 'confirmada': 0, 'no_match': 0}
@@ -125,6 +140,11 @@ class CajaResponseImportWizard(models.TransientModel):
             affiliate = Affiliate.search(
                 [('vat', 'in', [cuil, '%s-%s-%s' % (cuil[:2], cuil[2:10], cuil[10:])])],
                 limit=1)
+            for id_benefit in self._id_benefit_candidates(entry.get('id_benefit')):
+                if affiliate:
+                    break
+                affiliate = Affiliate.search(
+                    [('id_benefit', '=', id_benefit)], limit=1)
             if not affiliate:
                 affiliate = Affiliate.search([('name', '=', entry['nombre'])], limit=1)
             account = affiliate and Account.search([
@@ -166,7 +186,8 @@ class CajaResponseImportWizard(models.TransientModel):
         return self._reopen()
 
     def action_confirm_import(self):
-        """Paso 2 -> 3: volcar lo descontado en CAJA DE JUBILACIONES.
+        """Paso 2 -> 3: volcar lo descontado en el campo del organismo
+        (CAJA DE JUBILACIONES o META 4).
 
         La diferencia solicitado-descontado no se toca: queda en el saldo
         final del mes y pasa como saldo inicial al mes siguiente (así lo
@@ -176,7 +197,7 @@ class CajaResponseImportWizard(models.TransientModel):
         self.ensure_one()
         updated = 0
         for line in self.preview_line_ids.filtered(lambda l: l.status == 'ok'):
-            line.account_id.pension_fund = line.descontado
+            line.account_id[self._target_field] = line.descontado
             updated += 1
 
         skipped = len(self.preview_line_ids) - updated
@@ -184,13 +205,14 @@ class CajaResponseImportWizard(models.TransientModel):
             'state': 'step3',
             'result_message': _(
                 'Se actualizaron %(updated)s cuentas de %(month)s/%(year)s con lo '
-                'descontado por la Caja.\n'
+                'descontado por %(source)s.\n'
                 'Omitidas: %(skipped)s (sin afiliado, sin cuenta del mes o cuenta '
                 'confirmada).\n\n'
                 'La diferencia entre lo solicitado y lo descontado queda en el '
                 'saldo final y pasa al mes siguiente.'
             ) % {'updated': updated, 'month': self.date_month,
-                 'year': self.date_year, 'skipped': skipped},
+                 'year': self.date_year, 'skipped': skipped,
+                 'source': self._source_label},
         })
         return self._reopen()
 
