@@ -135,20 +135,34 @@ class CajaResponseImportWizard(models.TransientModel):
 
     def _affiliates_by_name(self):
         """Afiliados por nombre normalizado, en los dos órdenes: los organismos
-        informan "APELLIDO NOMBRE" y acá se guarda "Nombre Apellido". Un nombre
-        que comparten dos afiliados no identifica a ninguno."""
-        index, ambiguos = {}, set()
-        for affiliate in self.env['affiliation.affiliate'].search([]):
+        informan "APELLIDO NOMBRE" y acá se guarda "Nombre Apellido"."""
+        index = {}
+        Affiliate = self.env['affiliation.affiliate']
+        for affiliate in Affiliate.search([]):
             first, last = affiliate.first_name or '', affiliate.last_name or ''
             for clave in {_norm_name('%s %s' % (last, first)), _norm_name('%s %s' % (first, last))}:
-                if not clave:
-                    continue
-                if clave in index and index[clave] != affiliate:
-                    ambiguos.add(clave)
-                index[clave] = affiliate
-        for clave in ambiguos:
-            index.pop(clave)
+                if clave:
+                    index[clave] = index.get(clave, Affiliate) | affiliate
         return index
+
+    def _match_by_name(self, index, nombre):
+        """(afiliado, otros) para un nombre del archivo cuyo CUIL no está en
+        ninguna ficha.
+
+        El nombre solo identifica a quien no tiene CUIL cargado: si lo tiene y
+        es otro, el dato fuerte dice que es otra persona. `otros` son esos
+        afiliados de igual nombre y otro CUIL, para avisar. Si dos afiliados
+        sin CUIL comparten el nombre, no identifica a ninguno."""
+        Affiliate = self.env['affiliation.affiliate']
+        candidatos = index.get(_norm_name(nombre), Affiliate)
+        sin_cuil = candidatos.filtered(lambda a: not _digits(a.vat))
+        if len(sin_cuil) == 1:
+            return sin_cuil, Affiliate
+        return Affiliate, candidatos - sin_cuil
+
+    # Qué tan fuerte es cada forma de identificar, para elegir entre dos filas
+    # del archivo que caen en el mismo afiliado
+    _MATCH_PRIORITY = {'cuil': 0, 'id_benefit': 1, 'nombre': 2}
 
     def action_parse_file(self):
         """Paso 1 -> 2: parsear el archivo de respuesta y armar el preview."""
@@ -171,11 +185,10 @@ class CajaResponseImportWizard(models.TransientModel):
         Account = self.env['affiliate.payment_account']
         Preview = self.env[self._preview_model]
 
-        self.preview_line_ids.unlink()
-        counters = {'ok': 0, 'sin_cuenta': 0, 'confirmada': 0, 'no_match': 0}
-        total_descontado = 0.0
+        # 1) A quién corresponde cada fila
         por_nombre = None
-        solo_por_nombre = []
+        solo_por_nombre, otro_cuil = [], []
+        lines = []
         for cuil, entry in by_cuil.items():
             match_by = 'cuil'
             affiliate = Affiliate.search(
@@ -191,9 +204,36 @@ class CajaResponseImportWizard(models.TransientModel):
                 if por_nombre is None:
                     por_nombre = self._affiliates_by_name()
                 match_by = 'nombre'
-                affiliate = por_nombre.get(_norm_name(entry['nombre']), Affiliate)
+                affiliate, otros = self._match_by_name(por_nombre, entry['nombre'])
                 if affiliate:
                     solo_por_nombre.append(entry['nombre'])
+                elif otros:
+                    otro_cuil.append(_('%(nombre)s (CUIL %(cuil)s en el archivo; '
+                                       '%(ficha)s en la ficha)') % {
+                        'nombre': entry['nombre'], 'cuil': cuil,
+                        'ficha': ', '.join(o.vat for o in otros)})
+            lines.append({'cuil': cuil, 'entry': entry, 'affiliate': affiliate,
+                          'match_by': match_by if affiliate else False})
+
+        # 2) Dos filas que caen en el mismo afiliado no se pisan ni se suman:
+        #    vale la identificada por el dato más fuerte y la otra se advierte
+        elegida = {}
+        for line in lines:
+            if not line['affiliate']:
+                continue
+            actual = elegida.get(line['affiliate'].id)
+            if actual is None or (self._MATCH_PRIORITY[line['match_by']]
+                                  < self._MATCH_PRIORITY[actual['match_by']]):
+                elegida[line['affiliate'].id] = line
+        mismo_afiliado = []
+
+        # 3) Estado de cada fila
+        self.preview_line_ids.unlink()
+        counters = {'ok': 0, 'sin_cuenta': 0, 'confirmada': 0, 'no_match': 0,
+                    'repetida': 0}
+        total_descontado = 0.0
+        for line in lines:
+            affiliate, entry = line['affiliate'], line['entry']
             account = affiliate and Account.search([
                 ('affiliate_id', '=', affiliate.id),
                 ('date_month', '=', self.date_month),
@@ -202,6 +242,11 @@ class CajaResponseImportWizard(models.TransientModel):
 
             if not affiliate:
                 status = 'no_match'
+            elif elegida[affiliate.id] is not line:
+                status = 'repetida'
+                mismo_afiliado.append(_('%(nombre)s (CUIL %(cuil)s, %(importe).2f)') % {
+                    'nombre': entry['nombre'], 'cuil': line['cuil'],
+                    'importe': entry['descontado']})
             elif not account:
                 status = 'sin_cuenta'
             elif account.state == 'confirmed':
@@ -213,14 +258,14 @@ class CajaResponseImportWizard(models.TransientModel):
 
             Preview.create({
                 'wizard_id': self.id,
-                'cuil': cuil,
+                'cuil': line['cuil'],
                 'nombre_archivo': entry['nombre'],
                 'affiliate_id': affiliate.id if affiliate else False,
                 'account_id': account.id if account else False,
                 'descontado': entry['descontado'],
                 'solicitado': entry['solicitado'],
                 'status': status,
-                'match_by': match_by if affiliate else False,
+                'match_by': line['match_by'],
             })
 
         avisos = []
@@ -230,10 +275,22 @@ class CajaResponseImportWizard(models.TransientModel):
                 'una sola vez: %(quienes)s. Si correspondía sumarlas, corregí el '
                 'importe a mano en la cuenta del afiliado.'
             ) % {'n': len(repetidas), 'quienes': ', '.join(repetidas)})
+        if mismo_afiliado:
+            avisos.append(_(
+                'Estas filas corresponden a un afiliado que ya tiene otra fila en '
+                'el archivo y no se cargan: %(quienes)s. Si el importe correspondía, '
+                'sumalo a mano en la cuenta del afiliado.'
+            ) % {'quienes': '; '.join(mismo_afiliado)})
+        if otro_cuil:
+            avisos.append(_(
+                'Sin identificar, aunque el nombre coincide con un afiliado que '
+                'tiene otro CUIL cargado: %(quienes)s. Si es la misma persona, '
+                'corregí el CUIL en la ficha y volvé a importar.'
+            ) % {'quienes': '; '.join(otro_cuil)})
         if solo_por_nombre:
             avisos.append(_(
-                'Identificados solo por nombre, porque no tienen CUIL cargado o no '
-                'coincide: %(quienes)s. Revisá que sean la persona correcta.'
+                'Identificados solo por nombre, porque no tienen CUIL cargado: '
+                '%(quienes)s. Revisá que sean la persona correcta.'
             ) % {'quienes': ', '.join(solo_por_nombre)})
 
         self.write({
@@ -268,8 +325,8 @@ class CajaResponseImportWizard(models.TransientModel):
             'result_message': _(
                 'Se actualizaron %(updated)s cuentas de %(month)s/%(year)s con lo '
                 'descontado por %(source)s.\n'
-                'Omitidas: %(skipped)s (sin afiliado, sin cuenta del mes o cuenta '
-                'confirmada).\n\n'
+                'Omitidas: %(skipped)s (sin afiliado, sin cuenta del mes, cuenta '
+                'confirmada o afiliado con otra fila en el archivo).\n\n'
                 'La diferencia entre lo solicitado y lo descontado queda en el '
                 'saldo final y pasa al mes siguiente.'
             ) % {'updated': updated, 'month': self.date_month,
@@ -311,6 +368,7 @@ class CajaResponseImportPreview(models.TransientModel):
         ('sin_cuenta', 'Sin cuenta del mes'),
         ('confirmada', 'Cuenta confirmada'),
         ('no_match', 'Sin afiliado'),
+        ('repetida', 'Afiliado con otra fila'),
     ], string='Estado')
     match_by = fields.Selection([
         ('cuil', 'CUIL'),

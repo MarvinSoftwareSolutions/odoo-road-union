@@ -47,7 +47,7 @@
                     <tree create="false" delete="false" editable="bottom"
                           decoration-success="status == 'ok'"
                           decoration-danger="status == 'no_match'"
-                          decoration-warning="status in ('sin_cuenta', 'confirmada')">
+                          decoration-warning="status in ('sin_cuenta', 'confirmada', 'repetida')">
                         <field name="cuil" readonly="1"/>
                         <field name="nombre_archivo" readonly="1"/>
                         <field name="affiliate_id" readonly="1"/>
