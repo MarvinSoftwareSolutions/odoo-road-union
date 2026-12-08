@@ -32,6 +32,7 @@
         'views/report_treasurer.xml',
         'views/provider_payments_views.xml',
         'views/pharmacies_views.xml',
+        'views/pharmacy_discount_config_views.xml',
         'wizards/pharmacy_expense_import.xml',
         'wizards/caja_response_import.xml',
         'wizards/meta4_response_import.xml',
@@ -40,6 +41,8 @@
         'wizards/installment_plan_wizard.xml',
         'data/affiliate_class_basic_data.xml',
         'data/pharmacies_data.xml',
+        'data/pharmacy_discount_config_data.xml',
+        'views/menus_economia.xml',
     ],
     "installable": True,
 }
