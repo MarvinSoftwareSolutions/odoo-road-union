@@ -4,6 +4,8 @@ from datetime import date, datetime
 from odoo.exceptions import UserError
 import logging
 
+from .installment_plan import PROVIDER_INSTALLMENT_MAP
+
 _logger = logging.getLogger(__name__)
 
 class AffiliatePaymentAccount(models.Model):
@@ -494,8 +496,10 @@ class AffiliatePaymentAccount(models.Model):
             month = today.strftime('%m')
             year = str(today.year)
         
+        # Un dado de baja (renuncia, fallecimiento) no genera descuentos nuevos
         affiliates = self.env['affiliation.affiliate'].search([
-            ('active', '=', True)
+            ('active', '=', True),
+            ('state', 'not in', self.STATES_WITHOUT_ACCOUNT),
         ])
         
         created_count = 0
@@ -524,20 +528,14 @@ class AffiliatePaymentAccount(models.Model):
                 # los servicios se repite igual durante 2-3 meses y tipearlos
                 # de nuevo era el reclamo principal. Farmacia queda afuera
                 # (viene del módulo de farmacia o de un plan de cuotas), y
-                # los planes activos pisan sus campos al aplicarse abajo.
+                # los planes activos pisan sus campos en create().
                 vals.update(self._previous_month_service_amounts(
                     affiliate.id, month, year))
 
                 new_record = self.create(vals)
                 created_count += 1
-
-                # Aplicar planes de cuotas activos
-                active_plans = self.env['affiliate.installment.plan'].search([
-                    ('affiliate_id', '=', affiliate.id),
-                    ('state', '=', 'active'),
-                ])
-                for plan in active_plans:
-                    plan.apply_to_record(new_record)
+                # Los planes de cuotas activos ya los aplica create();
+                # aplicarlos acá otra vez consumía dos cuotas por mes.
 
             except Exception as e:
                 errors.append(f"Error con afiliado {affiliate.name}: {str(e)}")
@@ -583,11 +581,23 @@ class AffiliatePaymentAccount(models.Model):
         ], limit=1)
         if not previous:
             return {}
-        return {f: previous[f] for f in self.COPYABLE_SERVICE_FIELDS if previous[f]}
+        # Un importe con etiqueta de cuota ("2/3") vino de un plan: si el plan
+        # sigue activo, create() pone la cuota que toca; si terminó o se
+        # canceló, no hay nada que repetir.
+        return {f: previous[f] for f in self.COPYABLE_SERVICE_FIELDS
+                if previous[f] and not previous[PROVIDER_INSTALLMENT_MAP[f]]}
+
+    # Estados de afiliación a los que no se les abre cuenta mensual. Se
+    # excluyen las bajas en vez de exigir "afiliado": un padrón importado queda
+    # en el estado inicial sin pasar por el circuito de afiliación.
+    STATES_WITHOUT_ACCOUNT = ('disaffiliated', 'historical')
 
     @api.model
     def create_record_for_new_affiliate(self, affiliate_id):
         """Crea un registro para un nuevo afiliado en el mes actual."""
+        affiliate = self.env['affiliation.affiliate'].browse(affiliate_id)
+        if affiliate.state in self.STATES_WITHOUT_ACCOUNT:
+            return self.browse()
         today = datetime.now()
         month = today.strftime('%m')
         year = str(today.year)
