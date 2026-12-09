@@ -71,15 +71,22 @@ class InstallmentPlanWizard(models.TransientModel):
             'start_month': self.start_month,
             'start_year': self.start_year,
         })
+        message = _('Se creó el plan de %s cuotas de $%.2f. Se aplicaron %d cuotas a registros existentes.') % (
+            plan.total_installments, plan.installment_amount, plan.installments_applied)
+        cerrados = plan._closed_months_from_start()
+        if cerrados:
+            message += ' ' + _(
+                'No se tocaron los meses ya confirmados o con la respuesta del '
+                'organismo cargada: %s. Las cuotas se aplican desde el primer mes abierto.'
+            ) % ', '.join(cerrados)
         return {
             'type': 'ir.actions.client',
             'tag': 'display_notification',
             'params': {
                 'title': _('Plan de cuotas creado'),
-                'message': _('Se creó el plan de %s cuotas de $%.2f. Se aplicaron %d cuotas a registros existentes.') % (
-                    plan.total_installments, plan.installment_amount, plan.installments_applied),
-                'type': 'success',
-                'sticky': False,
+                'message': message,
+                'type': 'warning' if cerrados else 'success',
+                'sticky': bool(cerrados),
                 'next': {'type': 'ir.actions.act_window_close'},
             },
         }
