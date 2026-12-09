@@ -1,6 +1,7 @@
 from odoo import models, fields, api, _
 from datetime import datetime
 import logging
+import re
 
 _logger = logging.getLogger(__name__)
 
@@ -117,30 +118,21 @@ class AffiliateClassBasicHistory(models.Model):
             date_month = month_label_to_value.get(date_month_raw, date_month_raw)
             date_year = year_label_to_value.get(date_year_raw, date_year_raw)
 
-            # Resolver el class_basic_id. Estrategia:
-            # 1) entero pequeño (1-20) → buscar por class_number (el caso típico)
-            # 2) string con punto → external id (module.name)
-            # 3) entero grande → id de la base
-            # 4) string libre → display_name
+            # Resolver la clase solo por su número: un entero ("12", 12,
+            # "12.0"), el nombre que da la exportación ("Clase 12 - $ ...") o
+            # un external id. Cualquier otra cosa es un error de la fila; no
+            # se busca por nombre porque display_name no se puede filtrar y
+            # la búsqueda devolvía la clase 1.
             class_basic = ClassBasic.browse()
-            try:
-                as_int = int(class_basic_val)
-                if 1 <= as_int <= 20:
-                    class_basic = ClassBasic.search(
-                        [('class_number', '=', as_int)], limit=1)
-                elif not class_basic:
-                    class_basic = ClassBasic.browse(as_int)
-                    if not class_basic.exists():
-                        class_basic = ClassBasic.browse()
-            except (TypeError, ValueError):
-                pass
-            if not class_basic and isinstance(class_basic_val, str):
-                if '.' in class_basic_val:
-                    class_basic = self.env.ref(
-                        class_basic_val, raise_if_not_found=False) or ClassBasic.browse()
-                if not class_basic:
-                    class_basic = ClassBasic.search(
-                        [('display_name', '=', class_basic_val)], limit=1)
+            class_number = self._class_number_from_import(class_basic_val)
+            if class_number is not None:
+                class_basic = ClassBasic.search(
+                    [('class_number', '=', class_number)], limit=1)
+            elif isinstance(class_basic_val, str) and re.fullmatch(
+                    r'[A-Za-z_][\w]*\.[\w.]+', class_basic_val.strip()):
+                found = self.env.ref(class_basic_val.strip(), raise_if_not_found=False)
+                if found and found._name == ClassBasic._name:
+                    class_basic = found
 
             if not class_basic:
                 # No pudimos resolver la clase - reportar como error y skip
@@ -149,8 +141,8 @@ class AffiliateClassBasicHistory(models.Model):
                     'message': _("Fila %(row)s: no se pudo resolver la clase '%(val)s'") % {
                         'row': row_idx,
                         'val': class_basic_val,
-                    },
-                    'rows': {'from': row_idx - 1, 'to': row_idx - 1},
+                    } + ' ' + _('Escribí solo el número de clase (por ejemplo 12).'),
+                    'rows': {'from': row_idx - 2, 'to': row_idx - 2},
                 })
                 continue
 
@@ -194,13 +186,33 @@ class AffiliateClassBasicHistory(models.Model):
                     'month': date_month,
                     'year': date_year,
                 },
-                'rows': {'from': row_idx - 1, 'to': row_idx - 1},
+                'rows': {'from': row_idx - 2, 'to': row_idx - 2},
             })
+
+        # Con una fila mal no se importa ninguna: un historial cargado a
+        # medias recalcula cuotas con básicos mezclados
+        errores = [m for m in warnings_msgs if m['type'] == 'error']
+        if errores:
+            return {'ids': False, 'messages': errores, 'nextrow': 0}
 
         result = super().load(new_fields, new_data)
         if warnings_msgs:
             result.setdefault('messages', []).extend(warnings_msgs)
         return result
+
+    @staticmethod
+    def _class_number_from_import(value):
+        """Número de clase escrito en una celda del archivo, o None."""
+        if isinstance(value, bool) or value is None:
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value) if value.is_integer() else None
+        text = str(value).strip()
+        match = (re.fullmatch(r'(\d+)(?:[.,]0+)?', text)
+                 or re.fullmatch(r'(?i)clase\s+(\d+)(?:\s+-\s+.*)?', text))
+        return int(match.group(1)) if match else None
 
     @api.model_create_multi
     def create(self, vals_list):

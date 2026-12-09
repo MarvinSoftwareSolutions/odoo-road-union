@@ -8,6 +8,8 @@ from io import BytesIO
 from odoo import models, fields, api, _
 from odoo.exceptions import UserError
 
+from .amounts import parse_amount
+
 MONTH_SELECTION = [
     ('01', 'Enero'), ('02', 'Febrero'), ('03', 'Marzo'), ('04', 'Abril'),
     ('05', 'Mayo'), ('06', 'Junio'), ('07', 'Julio'), ('08', 'Agosto'),
@@ -27,24 +29,15 @@ def _norm_name(value):
     return ' '.join(re.sub(r'[^A-Z0-9]+', ' ', text).split())
 
 
-def _parse_amount(value):
-    """Montos de la Caja: pueden venir numéricos, '257587.49' o '5778,00'."""
-    if value is None:
-        return 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
-    s = str(value).strip().replace(' ', '')
-    if not s or s == '-':
-        return 0.0
-    if ',' in s and '.' in s:
-        # '1.234,56': punto miles, coma decimal
-        s = s.replace('.', '').replace(',', '.')
-    elif ',' in s:
-        s = s.replace(',', '.')
-    try:
-        return float(s)
-    except ValueError:
-        return 0.0
+def _unreadable_amounts_error(errores):
+    """UserError para los importes que no se pudieron leer: el archivo se
+    rechaza entero, nombrando cada fila."""
+    return UserError(_(
+        'No se pudo leer el importe de %(n)s fila(s), así que no se importó '
+        'nada:\n\n%(filas)s\n\nEscribí esos importes como número (por ejemplo '
+        '20740,50) y volvé a importar.'
+    ) % {'n': len(errores), 'filas': '\n'.join(errores[:20])
+         + ('\n...' if len(errores) > 20 else '')})
 
 
 class CajaResponseImportWizard(models.TransientModel):
@@ -106,8 +99,8 @@ class CajaResponseImportWizard(models.TransientModel):
         wb = openpyxl.load_workbook(BytesIO(content), data_only=True)
         periodo = None
         by_cuil = {}
-        vistas, repetidas = set(), []
-        for row in wb.active.iter_rows(min_row=2, values_only=True):
+        vistas, repetidas, errores = set(), [], []
+        for numero, row in enumerate(wb.active.iter_rows(min_row=2, values_only=True), start=2):
             if not row or all(v is None for v in row):
                 continue
             cuil = _digits(row[6])
@@ -129,8 +122,16 @@ class CajaResponseImportWizard(models.TransientModel):
             })
             # Un afiliado puede venir en varias filas (códigos AIL 1990/1991):
             # se suman
-            entry['descontado'] += _parse_amount(row[7])
-            entry['solicitado'] += _parse_amount(row[8])
+            for campo, etiqueta, valor in (('descontado', 'Descontado', row[7]),
+                                           ('solicitado', 'Solicitado', row[8])):
+                try:
+                    entry[campo] += parse_amount(valor)
+                except ValueError:
+                    errores.append(_('Fila %(fila)s, %(nombre)s: %(columna)s "%(valor)s"') % {
+                        'fila': numero, 'nombre': entry['nombre'] or cuil,
+                        'columna': etiqueta, 'valor': valor})
+        if errores:
+            raise _unreadable_amounts_error(errores)
         return periodo, by_cuil, repetidas
 
     def _affiliates_by_name(self):

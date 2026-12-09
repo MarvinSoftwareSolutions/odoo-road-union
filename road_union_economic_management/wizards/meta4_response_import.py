@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-from odoo import models, fields
+from odoo import models, fields, _
 
-from .caja_response_import import _digits, _parse_amount
+from .amounts import parse_amount
+from .caja_response_import import _digits, _unreadable_amounts_error
 
 
 class Meta4ResponseImportWizard(models.TransientModel):
@@ -49,8 +50,8 @@ class Meta4ResponseImportWizard(models.TransientModel):
 
         periodo = None
         by_cuil = {}
-        vistas, repetidas = set(), []
-        for line in text.splitlines():
+        vistas, repetidas, errores = set(), [], []
+        for numero, line in enumerate(text.splitlines(), start=1):
             tail = _digits(line[143:])
             if len(tail) != 19:
                 continue
@@ -70,7 +71,15 @@ class Meta4ResponseImportWizard(models.TransientModel):
                 'solicitado': 0.0,
             })
             # Si un afiliado viene en más de un concepto, se suman
-            entry['descontado'] += _parse_amount(line[19:33])
+            try:
+                # El formato fija la coma como separador decimal (35392,0000)
+                entry['descontado'] += parse_amount(line[19:33], decimal=',')
+            except ValueError:
+                errores.append(_('Línea %(fila)s, %(nombre)s: importe "%(valor)s"') % {
+                    'fila': numero, 'nombre': entry['nombre'] or cuil,
+                    'valor': line[19:33].strip()})
+        if errores:
+            raise _unreadable_amounts_error(errores)
         return periodo, by_cuil, repetidas
 
 

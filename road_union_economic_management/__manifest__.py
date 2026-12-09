@@ -9,7 +9,7 @@
     'category': 'Union',
     'version': '1.0',
     "license": "AGPL-3",
-    'depends': ['base', 'base_automation',
+    'depends': ['base', 'base_automation', 'base_import',
                 'union_affiliation', 'road_union_affiliation',
                 'web_widget_x2many_2d_matrix'],
     'assets': {

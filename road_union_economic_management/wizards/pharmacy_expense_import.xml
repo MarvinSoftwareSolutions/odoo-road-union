@@ -23,7 +23,7 @@
                                     <field name="date_year" widget="selection"/>
                                 </group>
                                 <group>
-                                    <field name="file_data" filename="file_name" required="1"/>
+                                    <field name="file_data" filename="file_name"/>
                                     <field name="file_name" invisible="1"/>
                                 </group>
                             </group>
@@ -40,6 +40,11 @@
                                  attrs="{'invisible': [('has_overwrites', '=', False)]}">
                                 <strong>Atención:</strong> Algunos registros ya tienen datos y serán sobreescritos.
                                 Los registros marcados en la columna "Sobreescribe" se reemplazarán.
+                            </div>
+
+                            <div class="alert alert-warning" role="alert"
+                                 attrs="{'invisible': [('warning_message', '=', False)]}">
+                                <field name="warning_message" nolabel="1" readonly="1"/>
                             </div>
 
                             <group col="5">
@@ -83,6 +88,11 @@
                         <!-- Step 1 buttons -->
                         <button name="action_parse_file" string="Procesar Archivo"
                                 type="object" class="btn-primary"
+                                attrs="{'invisible': [('state', '!=', 'step1')]}"/>
+
+                        <button name="action_undo_import" string="Deshacer import"
+                                type="object" class="btn-secondary"
+                                confirm="Se van a borrar los tickets importados de esta farmacia en el mes y año elegidos, y sus importes quedan en cero. ¿Continuar?"
                                 attrs="{'invisible': [('state', '!=', 'step1')]}"/>
 
                         <!-- Step 2 buttons -->

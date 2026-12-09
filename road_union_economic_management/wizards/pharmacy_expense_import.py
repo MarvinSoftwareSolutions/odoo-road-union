@@ -5,6 +5,8 @@ import base64
 from datetime import datetime
 import logging
 
+from .amounts import parse_amount
+
 _logger = logging.getLogger(__name__)
 
 
@@ -62,18 +64,23 @@ class PharmacyExpenseImportWizard(models.TransientModel):
     total_venta_libre = fields.Float(string='Total Venta Libre', readonly=True)
     total_general = fields.Float(string='Total General', readonly=True)
     has_overwrites = fields.Boolean(string='Hay sobreescrituras', readonly=True)
+    warning_message = fields.Text(string='Advertencias', readonly=True)
 
     # Step 3 fields - result
     result_message = fields.Text(string='Resultado', readonly=True)
 
-    def action_parse_file(self):
-        """Step 1 -> Step 2: Parse the Excel file and show preview."""
-        self.ensure_one()
-        if not self.file_data:
-            raise UserError(_('Debe seleccionar un archivo Excel.'))
-        if not self.farmacia_id:
-            raise UserError(_('Debe seleccionar una farmacia.'))
+    def _read_tickets(self):
+        """Lee el Excel de la farmacia. Devuelve (tickets por legajo, total
+        informado por el archivo o None).
 
+        Tres filas de encabezado y un ticket por fila desde la cuarta:
+          A N° de orden | C Apellido y nombre | D N° Afiliado | F Fecha |
+          G Bajo receta | H Venta libre
+        Una fila sin legajo pero con importes es la fila de totales del
+        archivo: no es un ticket y sirve de control. Una fila con importes
+        cuyo legajo o importe no se entiende no se saltea: se rechaza el
+        archivo nombrándola.
+        """
         try:
             import openpyxl
             from io import BytesIO
@@ -84,24 +91,42 @@ class PharmacyExpenseImportWizard(models.TransientModel):
         wb = openpyxl.load_workbook(BytesIO(file_content), data_only=True)
         ws = wb.active
 
-        # Parse rows starting from row 4 (skip header rows 1-3)
-        tickets_by_uid = {}  # uid -> list of ticket dicts
-        for row in ws.iter_rows(min_row=4, max_row=ws.max_row, values_only=False):
-            # Skip empty rows or summary rows (no uid)
-            uid_val = row[3].value  # Column D = N° Afiliado
-            if uid_val is None:
-                continue
-            try:
-                uid = int(uid_val)
-            except (ValueError, TypeError):
+        tickets_by_uid = {}
+        total_archivo = None
+        errores = []
+        for numero, row in enumerate(ws.iter_rows(min_row=4, values_only=True), start=4):
+            row = list(row) + [None] * 8
+            uid_val = row[3]
+            nombre = row[2] or ''
+            importes = {}
+            for campo, etiqueta, valor in (('monto_receta', 'Bajo Receta', row[6]),
+                                           ('monto_venta_libre', 'Venta Libre', row[7])):
+                try:
+                    importes[campo] = parse_amount(valor)
+                except ValueError:
+                    importes[campo] = None
+                    if uid_val is not None:
+                        errores.append(_('Fila %(fila)s, %(nombre)s: %(columna)s "%(valor)s"') % {
+                            'fila': numero, 'nombre': nombre or uid_val,
+                            'columna': etiqueta, 'valor': valor})
+            tiene_importe = any(importes.values())
+
+            if uid_val is None or (isinstance(uid_val, str) and not uid_val.strip()):
+                if tiene_importe and None not in importes.values():
+                    # Fila de totales (si hay varias, vale la última)
+                    total_archivo = importes['monto_receta'] + importes['monto_venta_libre']
                 continue
 
-            nombre = row[2].value or ''  # Column C
-            fecha_raw = row[5].value     # Column F
-            monto_receta = self._parse_number(row[6].value)   # Column G
-            monto_venta_libre = self._parse_number(row[7].value)  # Column H
+            uid = self._parse_uid(uid_val)
+            if uid is None:
+                if tiene_importe or None in importes.values():
+                    errores.append(_('Fila %(fila)s, %(nombre)s: N° Afiliado "%(valor)s"') % {
+                        'fila': numero, 'nombre': nombre or '-', 'valor': uid_val})
+                continue
+            if None in importes.values():
+                continue
 
-            # Parse date
+            fecha_raw = row[5]
             fecha = None
             if isinstance(fecha_raw, datetime):
                 fecha = fecha_raw.date()
@@ -113,23 +138,60 @@ class PharmacyExpenseImportWizard(models.TransientModel):
                     except ValueError:
                         continue
 
-            # Parse order number
             numero_orden = 0
             try:
-                numero_orden = int(row[0].value) if row[0].value else 0
+                numero_orden = int(row[0]) if row[0] else 0
             except (ValueError, TypeError):
                 pass
 
-            if uid not in tickets_by_uid:
-                tickets_by_uid[uid] = []
-            tickets_by_uid[uid].append({
+            tickets_by_uid.setdefault(uid, []).append({
                 'uid': uid,
                 'nombre': nombre,
                 'numero_orden': numero_orden,
                 'fecha': fecha,
-                'monto_receta': monto_receta,
-                'monto_venta_libre': monto_venta_libre,
+                'monto_receta': importes['monto_receta'],
+                'monto_venta_libre': importes['monto_venta_libre'],
             })
+
+        if errores:
+            raise UserError(_(
+                'No se pudieron leer %(n)s fila(s) del archivo, así que no se '
+                'importó nada:\n\n%(filas)s\n\nCorregí esas celdas (el N° de '
+                'afiliado y los importes tienen que ser números) y volvé a importar.'
+            ) % {'n': len(errores), 'filas': '\n'.join(errores[:20])
+                 + ('\n...' if len(errores) > 20 else '')})
+        return tickets_by_uid, total_archivo
+
+    @staticmethod
+    def _parse_uid(value):
+        """N° de afiliado de una celda: entero, o texto que sea solo dígitos."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value) if value.is_integer() else None
+        text = str(value).strip()
+        return int(text) if text.isdigit() else None
+
+    def _lines_with_tickets(self):
+        """Líneas de esta farmacia y este mes que tienen tickets importados."""
+        return self.env['affiliate.pharmacy.expense.line'].search([
+            ('farmacia_id', '=', self.farmacia_id.id),
+            ('month', '=', self.date_month),
+            ('year', '=', int(self.date_year)),
+            ('ticket_ids', '!=', False),
+        ])
+
+    def action_parse_file(self):
+        """Step 1 -> Step 2: Parse the Excel file and show preview."""
+        self.ensure_one()
+        if not self.file_data:
+            raise UserError(_('Debe seleccionar un archivo Excel.'))
+        if not self.farmacia_id:
+            raise UserError(_('Debe seleccionar una farmacia.'))
+
+        tickets_by_uid, total_archivo = self._read_tickets()
 
         if not tickets_by_uid:
             raise UserError(_('No se encontraron datos en el archivo Excel.'))
@@ -195,8 +257,27 @@ class PharmacyExpenseImportWizard(models.TransientModel):
             total_receta += sum_receta
             total_venta_libre += sum_venta_libre
 
+        avisos = []
+        total_leido = total_receta + total_venta_libre
+        if total_archivo is not None and abs(total_archivo - total_leido) >= 0.01:
+            avisos.append(_(
+                'La fila de totales del archivo dice %(archivo).2f y los tickets '
+                'leídos suman %(leido).2f. Revisá el archivo antes de confirmar.'
+            ) % {'archivo': total_archivo, 'leido': total_leido})
+        ausentes = self._lines_with_tickets().filtered(
+            lambda l: l.affiliate_id.uid not in tickets_by_uid)
+        if ausentes:
+            avisos.append(_(
+                '%(n)s afiliado(s) ya tienen tickets de esta farmacia en este mes y '
+                'no figuran en el archivo: %(quienes)s. Quedan como están. Si el '
+                'archivo anterior estaba mal, volvé atrás y usá "Deshacer import" '
+                'antes de importar este.'
+            ) % {'n': len(ausentes),
+                 'quienes': ', '.join(ausentes.mapped('affiliate_id.name'))})
+
         self.write({
             'state': 'step2',
+            'warning_message': '\n\n'.join(avisos) or False,
             'preview_line_ids': preview_lines,
             'total_afiliados': len(preview_lines),
             'total_tickets': sum(len(t) for t in tickets_by_uid.values()),
@@ -211,60 +292,7 @@ class PharmacyExpenseImportWizard(models.TransientModel):
     def action_confirm_import(self):
         """Step 2 -> Step 3: Create/update records."""
         self.ensure_one()
-
-        try:
-            import openpyxl
-            from io import BytesIO
-        except ImportError:
-            raise UserError(_('La librería openpyxl no está instalada.'))
-
-        file_content = base64.b64decode(self.file_data)
-        wb = openpyxl.load_workbook(BytesIO(file_content), data_only=True)
-        ws = wb.active
-
-        # Re-parse the Excel (we need the full ticket data)
-        tickets_by_uid = {}
-        for row in ws.iter_rows(min_row=4, max_row=ws.max_row, values_only=False):
-            uid_val = row[3].value
-            if uid_val is None:
-                continue
-            try:
-                uid = int(uid_val)
-            except (ValueError, TypeError):
-                continue
-
-            nombre = row[2].value or ''
-            fecha_raw = row[5].value
-            monto_receta = self._parse_number(row[6].value)
-            monto_venta_libre = self._parse_number(row[7].value)
-
-            fecha = None
-            if isinstance(fecha_raw, datetime):
-                fecha = fecha_raw.date()
-            elif isinstance(fecha_raw, str):
-                for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y'):
-                    try:
-                        fecha = datetime.strptime(fecha_raw, fmt).date()
-                        break
-                    except ValueError:
-                        continue
-
-            numero_orden = 0
-            try:
-                numero_orden = int(row[0].value) if row[0].value else 0
-            except (ValueError, TypeError):
-                pass
-
-            if uid not in tickets_by_uid:
-                tickets_by_uid[uid] = []
-            tickets_by_uid[uid].append({
-                'uid': uid,
-                'nombre': nombre,
-                'numero_orden': numero_orden,
-                'fecha': fecha,
-                'monto_receta': monto_receta,
-                'monto_venta_libre': monto_venta_libre,
-            })
+        tickets_by_uid, _total_archivo = self._read_tickets()
 
         Affiliate = self.env['affiliation.affiliate']
         Expense = self.env['affiliate.pharmacy.expenses']
@@ -352,6 +380,42 @@ class PharmacyExpenseImportWizard(models.TransientModel):
 
         return self._reopen_wizard()
 
+    def action_undo_import(self):
+        """Deshace lo importado de esta farmacia en este mes: borra los
+        tickets y deja en cero las líneas que los tenían. Las cuentas del mes
+        se actualizan solas (las confirmadas no se tocan)."""
+        self.ensure_one()
+        if not self.farmacia_id:
+            raise UserError(_('Debe seleccionar una farmacia.'))
+        lines = self._lines_with_tickets()
+        if not lines:
+            raise UserError(_(
+                'No hay nada importado de %(farmacia)s en %(mes)s/%(anio)s.'
+            ) % {'farmacia': self.farmacia_id.display_name,
+                 'mes': self.date_month, 'anio': self.date_year})
+        tickets = len(lines.mapped('ticket_ids'))
+        afiliados = len(lines.mapped('affiliate_id'))
+        confirmadas = self.env['affiliate.payment_account'].search_count([
+            ('affiliate_id', 'in', lines.mapped('affiliate_id').ids),
+            ('date_month', '=', self.date_month),
+            ('date_year', '=', self.date_year),
+            ('state', '=', 'confirmed'),
+        ])
+        lines.mapped('ticket_ids').unlink()
+        lines.write({'gasto_plan': 0.0, 'gasto_venta_libre': 0.0})
+        message = _(
+            'Se deshizo el import de %(farmacia)s de %(mes)s/%(anio)s: se '
+            'quitaron %(tickets)s tickets de %(afiliados)s afiliados.'
+        ) % {'farmacia': self.farmacia_id.display_name, 'mes': self.date_month,
+             'anio': self.date_year, 'tickets': tickets, 'afiliados': afiliados}
+        if confirmadas:
+            message += '\n\n' + _(
+                '%(n)s cuenta(s) de ese mes ya estaban confirmadas y conservan el '
+                'descuento de farmacia que tenían: revisalas a mano.'
+            ) % {'n': confirmadas}
+        self.write({'state': 'step3', 'result_message': message})
+        return self._reopen_wizard()
+
     def action_back(self):
         """Return to step 1."""
         self.ensure_one()
@@ -368,21 +432,6 @@ class PharmacyExpenseImportWizard(models.TransientModel):
             'view_mode': 'form',
             'target': 'new',
         }
-
-    @staticmethod
-    def _parse_number(value):
-        """Parse a cell value to float, handling None and strings."""
-        if value is None:
-            return 0.0
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
-            value = value.strip().replace(',', '.')
-            try:
-                return float(value)
-            except ValueError:
-                return 0.0
-        return 0.0
 
 
 class PharmacyExpenseImportPreview(models.TransientModel):

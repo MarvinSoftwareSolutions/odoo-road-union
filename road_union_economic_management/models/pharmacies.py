@@ -296,6 +296,40 @@ class AffiliatePharmacyExpenses(models.Model):
             current_month = next_month
             current_year = next_year
 
+    def unlink(self):
+        """Al borrar un gasto mensual, la cuenta de ese mes deja de cobrar el
+        descuento de farmacia que venía de él, y los meses siguientes
+        recalculan su acumulado. No se tocan cuentas confirmadas ni las que
+        tienen un plan de cuotas de farmacia activo."""
+        PaymentAccount = self.env['affiliate.payment_account']
+        Plan = self.env['affiliate.installment.plan']
+        afectados = [(rec.affiliate_id, rec.month, rec.year) for rec in self]
+        res = super().unlink()
+        for affiliate, month, year in afectados:
+            has_plan = Plan.search_count([
+                ('affiliate_id', '=', affiliate.id),
+                ('provider_field', '=', 'pharmacy_total'),
+                ('state', '=', 'active'),
+            ])
+            if not has_plan:
+                account = PaymentAccount.search([
+                    ('affiliate_id', '=', affiliate.id),
+                    ('date_month', '=', month),
+                    ('date_year', '=', str(year)),
+                    ('state', '=', 'draft'),
+                ], limit=1)
+                if account and account.pharmacy_total:
+                    account.pharmacy_total = 0.0
+            posteriores = self.search([
+                ('affiliate_id', '=', affiliate.id),
+                '|', ('year', '>', year),
+                '&', ('year', '=', year), ('month', '>', month),
+            ], order='year asc, month asc')
+            for rec in posteriores:
+                rec._compute_saldo_acumulado()
+                rec._sync_payment_account()
+        return res
+
     _sql_constraints = [
         ('unique_affiliate_month_year',
          'UNIQUE(affiliate_id, month, year)',

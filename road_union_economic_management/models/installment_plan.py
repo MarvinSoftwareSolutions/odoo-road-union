@@ -223,8 +223,27 @@ class AffiliateInstallmentPlan(models.Model):
             if self.state != 'active':
                 break
             rec_date = int(rec.date_year) * 100 + int(rec.date_month)
-            if rec_date >= plan_start:
+            if rec_date >= plan_start and not self._is_closed_account(rec):
                 self.apply_to_record(rec)
+
+    @staticmethod
+    def _is_closed_account(account):
+        """Un mes confirmado, o con la respuesta del organismo ya cargada, ya
+        se pidió y se descontó: un plan nuevo no le cambia los importes."""
+        return bool(account.state == 'confirmed' or account.pension_fund
+                    or account.meta4)
+
+    def _closed_months_from_start(self):
+        """Meses desde el inicio del plan que no se tocan por estar cerrados,
+        como 'MM/AAAA'."""
+        self.ensure_one()
+        plan_start = int(self.start_year) * 100 + int(self.start_month)
+        accounts = self.env['affiliate.payment_account'].search([
+            ('affiliate_id', '=', self.affiliate_id.id),
+        ], order='date_year asc, date_month asc')
+        return ['%s/%s' % (a.date_month, a.date_year) for a in accounts
+                if int(a.date_year) * 100 + int(a.date_month) >= plan_start
+                and self._is_closed_account(a)]
 
     def action_apply_to_existing(self):
         """Botón para aplicar manualmente a registros existentes."""
