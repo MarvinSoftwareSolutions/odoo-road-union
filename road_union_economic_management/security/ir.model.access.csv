@@ -52,3 +52,4 @@ access_caja_response_import_wizard_write,Write access to Caja Response Import Wi
 access_caja_response_import_preview_write,Write access to Caja Response Import Preview,model_caja_response_import_preview,union_affiliation.group_affiliation_write,1,1,1,1
 access_meta4_response_import_wizard_write,Write access to Meta4 Response Import Wizard,model_meta4_response_import_wizard,union_affiliation.group_affiliation_write,1,1,1,1
 access_meta4_response_import_preview_write,Write access to Meta4 Response Import Preview,model_meta4_response_import_preview,union_affiliation.group_affiliation_write,1,1,1,1
+access_open_month_wizard_write,Write access to Open Month Wizard,model_open_month_wizard,union_affiliation.group_affiliation_write,1,1,1,1

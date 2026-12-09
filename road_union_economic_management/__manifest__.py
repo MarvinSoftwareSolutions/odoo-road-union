@@ -9,7 +9,7 @@
     'category': 'Union',
     'version': '1.0',
     "license": "AGPL-3",
-    'depends': ['base', 'base_automation', 'base_import',
+    'depends': ['base', 'mail', 'base_import',
                 'union_affiliation', 'road_union_affiliation',
                 'web_widget_x2many_2d_matrix'],
     'assets': {
@@ -39,6 +39,7 @@
         'views/automate_payment_creation_views.xml',
         'views/installment_plan_views.xml',
         'wizards/installment_plan_wizard.xml',
+        'wizards/open_month.xml',
         'data/affiliate_class_basic_data.xml',
         'data/pharmacies_data.xml',
         'data/pharmacy_discount_config_data.xml',

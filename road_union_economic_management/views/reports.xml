@@ -264,6 +264,14 @@
                                                 </td>
                                             </tr>
                                         </t>
+                                        <t t-if="doc.collections_total">
+                                            <tr>
+                                                <td style="padding: 6px 8px;">COLECTAS</td>
+                                                <td style="text-align: right; padding: 6px 8px;">
+                                                    <t t-esc="'${:,.2f}'.format(doc.collections_total or 0)"/>
+                                                </td>
+                                            </tr>
+                                        </t>
                                         <t t-if="doc.otros_1">
                                             <tr>
                                                 <td style="padding: 6px 8px;">OTROS 1</td>
@@ -411,14 +419,19 @@
         <field name="report_template" ref="action_report_affiliate_payment"/>
     </record>
 
-    <record id="automated_action_send_payment_email" model="base.automation">
-        <field name="name">Enviar Email Resumen Confirmado</field>
+    <!-- Envío del resumen por mail. Apagado de fábrica: el PDF trae CUIL y
+         cada descuento, y mandarlo es una decisión de la administración.
+         Con la tarea activa, confirmar una cuenta la deja "pendiente" y la
+         tarea arma el PDF y encola el mail aparte: armar el PDF dentro de la
+         confirmación la hacía lenta y podía dejarla guardada a medias. -->
+    <record id="cron_send_confirmed_summaries" model="ir.cron">
+        <field name="name">Enviar por mail los resúmenes confirmados</field>
         <field name="model_id" ref="model_affiliate_payment_account"/>
-        <field name="state">mail_post</field>
-        <field name="active" eval="True"/>
-        <field name="trigger">on_write</field>
-        <field name="filter_pre_domain">[('state', '=', 'draft')]</field>
-        <field name="filter_domain">[('state', '=', 'confirmed')]</field>
-        <field name="template_id" ref="email_template_affiliate_payment"/>
+        <field name="state">code</field>
+        <field name="code">model.cron_send_confirmed_summaries()</field>
+        <field name="interval_number">10</field>
+        <field name="interval_type">minutes</field>
+        <field name="numbercall">-1</field>
+        <field name="active" eval="False"/>
     </record>
 </odoo>

@@ -6,6 +6,7 @@ from datetime import datetime
 import logging
 
 from .amounts import parse_amount
+from .files import open_workbook
 
 _logger = logging.getLogger(__name__)
 
@@ -81,14 +82,10 @@ class PharmacyExpenseImportWizard(models.TransientModel):
         cuyo legajo o importe no se entiende no se saltea: se rechaza el
         archivo nombrándola.
         """
-        try:
-            import openpyxl
-            from io import BytesIO
-        except ImportError:
-            raise UserError(_('La librería openpyxl no está instalada.'))
-
-        file_content = base64.b64decode(self.file_data)
-        wb = openpyxl.load_workbook(BytesIO(file_content), data_only=True)
+        wb = open_workbook(base64.b64decode(self.file_data), _(
+            'el Excel de la farmacia, con tres filas de encabezado y un ticket '
+            'por fila: N° de orden, Apellido y nombre, N° Afiliado, Fecha, '
+            'Bajo receta y Venta libre'))
         ws = wb.active
 
         tickets_by_uid = {}

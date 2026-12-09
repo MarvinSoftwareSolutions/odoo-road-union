@@ -89,7 +89,7 @@ class AffiliatePaymentAccount(models.Model):
     def _get_year_selection(self):
         current_year = datetime.now().year
         return [(str(year), str(year)) for year in
-                reversed(range(current_year - 100, current_year + 1))]
+                reversed(range(current_year - 100, current_year + 2))]
 
     date_year = fields.Selection(
         selection=_get_year_selection,
@@ -329,6 +329,11 @@ class AffiliatePaymentAccount(models.Model):
         ('draft', 'Draft'),
         ('confirmed', 'Confirmed')
     ], default='draft', string="Status")
+    summary_email_state = fields.Selection([
+        ('pending', 'Pendiente de envío'),
+        ('sent', 'Encolado para enviar'),
+        ('no_email', 'Afiliado sin email'),
+    ], string="Mail del resumen", readonly=True, copy=False)
 
     @api.depends('affiliate_id.name')
     def _compute_affiliate_name(self):
@@ -469,8 +474,15 @@ class AffiliatePaymentAccount(models.Model):
             'union_fee', 'payments', 'pension_fund', 'meta4'
         ]
         
+        to_notify = self.browse()
+        if vals.get('state') == 'confirmed' and self._summary_email_enabled():
+            to_notify = self.filtered(lambda r: r.state != 'confirmed')
+
         result = super(AffiliatePaymentAccount, self).write(vals)
-        
+
+        if to_notify:
+            super(AffiliatePaymentAccount, to_notify).write({'summary_email_state': 'pending'})
+
         if any(field in vals for field in balance_affecting_fields):
             for record in self:
                 record._compute_total_services()
@@ -487,6 +499,40 @@ class AffiliatePaymentAccount(models.Model):
         return result
 
     @api.model
+    def _summary_email_enabled(self):
+        """El resumen se manda por mail solo si la tarea programada está activa."""
+        cron = self.env.ref('road_union_economic_management.cron_send_confirmed_summaries',
+                            raise_if_not_found=False)
+        return bool(cron and cron.sudo().active)
+
+    @api.model
+    def cron_send_confirmed_summaries(self, limit=50):
+        """Encola el mail del resumen de las cuentas confirmadas pendientes.
+
+        Corre aparte de la confirmación. A quien no tiene email no se le
+        arma nada y la cuenta queda marcada para que se vea.
+        """
+        template = self.env.ref('road_union_economic_management.email_template_affiliate_payment')
+        pending = self.search([('summary_email_state', '=', 'pending'),
+                               ('state', '=', 'confirmed')], limit=limit)
+        for account in pending:
+            if not account.affiliate_id.email:
+                account.summary_email_state = 'no_email'
+                continue
+            template.send_mail(account.id, force_send=False, raise_exception=False)
+            account.summary_email_state = 'sent'
+        return len(pending)
+
+    @api.model
+    def _affiliates_with_monthly_account(self):
+        """Afiliados a los que se les abre cuenta cada mes."""
+        # Un dado de baja (renuncia, fallecimiento) no genera descuentos nuevos
+        return self.env['affiliation.affiliate'].search([
+            ('active', '=', True),
+            ('state', 'not in', self.STATES_WITHOUT_ACCOUNT),
+        ])
+
+    @api.model
     def create_monthly_records_for_all_affiliates(self, month=None, year=None):
         """
         Crea registros mensuales para TODOS los afiliados activos.
@@ -496,11 +542,7 @@ class AffiliatePaymentAccount(models.Model):
             month = today.strftime('%m')
             year = str(today.year)
         
-        # Un dado de baja (renuncia, fallecimiento) no genera descuentos nuevos
-        affiliates = self.env['affiliation.affiliate'].search([
-            ('active', '=', True),
-            ('state', 'not in', self.STATES_WITHOUT_ACCOUNT),
-        ])
+        affiliates = self._affiliates_with_monthly_account()
         
         created_count = 0
         skipped_count = 0
@@ -532,13 +574,16 @@ class AffiliatePaymentAccount(models.Model):
                 vals.update(self._previous_month_service_amounts(
                     affiliate.id, month, year))
 
-                new_record = self.create(vals)
+                # Con savepoint: si la cuenta de un afiliado falla a mitad
+                # (saldo, farmacia, plan), no queda a medio aplicar.
+                with self.env.cr.savepoint():
+                    self.create(vals)
                 created_count += 1
                 # Los planes de cuotas activos ya los aplica create();
                 # aplicarlos acá otra vez consumía dos cuotas por mes.
 
             except Exception as e:
-                errors.append(f"Error con afiliado {affiliate.name}: {str(e)}")
+                errors.append(f"{affiliate.name}: {str(e)}")
                 _logger.error(f"Error creating payment account for {affiliate.name}: {e}")
         
         # Asegurar que existan registros de historial de básicos para este mes
@@ -566,6 +611,56 @@ class AffiliatePaymentAccount(models.Model):
         'tourism_total', 'aid_total', 'party_total', 'hall_total',
         'odontology_total', 'collections_total', 'otros_1', 'otros_2',
     ]
+
+    # Un importe tipeado con el otro separador decimal queda multiplicado o
+    # dividido por cien o por mil ("58000.50" con coma decimal guarda
+    # 5.800.050). Ningún cambio real de un mes a otro es de ese tamaño.
+    AMOUNT_JUMP_FACTOR = 50
+    AMOUNT_WITHOUT_REFERENCE_LIMIT = 1000000.0
+
+    @api.onchange(
+        'pharmacy_total', 'optical_total', 'punilla_total', 'solar', 'caruso',
+        'parque_del_sol', 'salguero', 'tres_provincias',
+        'ecco_loan', 'emi_loan', 'emergency_loan', 'suoem_loan',
+        'tourism_total', 'aid_total', 'party_total', 'hall_total',
+        'odontology_total', 'collections_total', 'otros_1', 'otros_2',
+        'payments')
+    def _onchange_amount_magnitude(self):
+        """Avisa cuando un importe tipeado salta de magnitud. No bloquea."""
+        fields_to_check = ['pharmacy_total', 'payments'] + self.COPYABLE_SERVICE_FIELDS
+        previous = self.env['affiliate.payment_account']
+        if self.affiliate_id and self.date_month and self.date_year:
+            month, year = int(self.date_month) - 1, int(self.date_year)
+            if month == 0:
+                month, year = 12, year - 1
+            previous = self.search([
+                ('affiliate_id', '=', self.affiliate_id._origin.id or self.affiliate_id.id),
+                ('date_month', '=', '%02d' % month),
+                ('date_year', '=', str(year)),
+            ], limit=1)
+        lang = self.env['res.lang']._lang_get(self.env.user.lang or 'en_US')
+        fmt = lambda amount: lang.format('%.2f', amount, grouping=True)
+        avisos = []
+        for name in fields_to_check:
+            new = self[name]
+            saved = self._origin[name] if self._origin else 0.0
+            if not new or new == saved:
+                continue
+            reference = saved or (previous[name] if previous else 0.0)
+            label = self._fields[name].string
+            if reference > 0 and (new >= reference * self.AMOUNT_JUMP_FACTOR
+                                  or new * self.AMOUNT_JUMP_FACTOR <= reference):
+                avisos.append(_('%s: %s (el valor anterior era %s).') % (label, fmt(new), fmt(reference)))
+            elif not reference and new >= self.AMOUNT_WITHOUT_REFERENCE_LIMIT:
+                avisos.append(_('%s: %s.') % (label, fmt(new)))
+        if avisos:
+            return {'warning': {
+                'title': _('Revisá el importe'),
+                'message': '\n'.join(avisos) + '\n\n' + _(
+                    'El importe cambió mucho de tamaño. En este sistema los '
+                    'decimales se escriben con "%s"; si lo tipeaste con el otro '
+                    'separador, corregilo antes de guardar.') % lang.decimal_point,
+            }}
 
     @api.model
     def _previous_month_service_amounts(self, affiliate_id, month, year):

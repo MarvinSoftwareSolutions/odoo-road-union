@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+  <data>
+
+    <record id="view_open_month_wizard_form" model="ir.ui.view">
+      <field name="name">open.month.wizard.form</field>
+      <field name="model">open.month.wizard</field>
+      <field name="arch" type="xml">
+        <form string="Abrir mes">
+          <field name="state" invisible="1"/>
+          <div attrs="{'invisible': [('state', '!=', 'choose')]}">
+            <p>Crea la cuenta del mes elegido para cada afiliado que lleva cuenta,
+               con los servicios fijos del mes anterior y las cuotas de los planes activos.
+               Las cuentas que ya existen no se tocan.</p>
+            <group>
+              <group>
+                <field name="date_month"/>
+                <field name="date_year"/>
+              </group>
+              <group>
+                <field name="affiliate_count"/>
+                <field name="existing_count"/>
+              </group>
+            </group>
+          </div>
+          <div attrs="{'invisible': [('state', '!=', 'done')]}">
+            <field name="result_message" nolabel="1"/>
+          </div>
+          <footer>
+            <button name="action_open_month" string="Abrir mes" type="object" class="btn-primary"
+                    attrs="{'invisible': [('state', '!=', 'choose')]}"/>
+            <button name="action_view_accounts" string="Ver cuentas del mes" type="object" class="btn-primary"
+                    attrs="{'invisible': [('state', '!=', 'done')]}"/>
+            <button string="Cerrar" special="cancel"/>
+          </footer>
+        </form>
+      </field>
+    </record>
+
+    <record id="action_open_month_wizard" model="ir.actions.act_window">
+      <field name="name">Abrir mes</field>
+      <field name="res_model">open.month.wizard</field>
+      <field name="view_mode">form</field>
+      <field name="target">new</field>
+    </record>
+
+    <menuitem id="menu_open_month_wizard"
+              name="Abrir mes"
+              parent="menu_payment_account_root"
+              action="action_open_month_wizard"
+              groups="union_affiliation.group_affiliation_write"
+              sequence="5"/>
+
+  </data>
+</odoo>
