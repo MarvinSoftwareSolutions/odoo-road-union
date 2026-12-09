@@ -129,6 +129,7 @@
           <field name="party_total" sum="0"/>
           <field name="hall_total" sum="0"/>
           <field name="odontology_total" sum="0"/>
+          <field name="collections_total" sum="0"/>
           <field name="otros_1" sum="0"/>
           <field name="otros_2" sum="0"/>
           

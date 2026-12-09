@@ -39,6 +39,7 @@
         'views/automate_payment_creation_views.xml',
         'views/installment_plan_views.xml',
         'wizards/installment_plan_wizard.xml',
+        'wizards/open_month.xml',
         'data/affiliate_class_basic_data.xml',
         'data/pharmacies_data.xml',
         'data/pharmacy_discount_config_data.xml',

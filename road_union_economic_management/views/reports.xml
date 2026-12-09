@@ -264,6 +264,14 @@
                                                 </td>
                                             </tr>
                                         </t>
+                                        <t t-if="doc.collections_total">
+                                            <tr>
+                                                <td style="padding: 6px 8px;">COLECTAS</td>
+                                                <td style="text-align: right; padding: 6px 8px;">
+                                                    <t t-esc="'${:,.2f}'.format(doc.collections_total or 0)"/>
+                                                </td>
+                                            </tr>
+                                        </t>
                                         <t t-if="doc.otros_1">
                                             <tr>
                                                 <td style="padding: 6px 8px;">OTROS 1</td>
@@ -415,7 +423,10 @@
         <field name="name">Enviar Email Resumen Confirmado</field>
         <field name="model_id" ref="model_affiliate_payment_account"/>
         <field name="state">mail_post</field>
-        <field name="active" eval="True"/>
+        <!-- Apagada de fábrica: el PDF trae CUIL y cada descuento, y mandarlo
+             por mail es una decisión de la administración. Se enciende desde
+             Ajustes > Técnico > Acciones automatizadas. -->
+        <field name="active" eval="False"/>
         <field name="trigger">on_write</field>
         <field name="filter_pre_domain">[('state', '=', 'draft')]</field>
         <field name="filter_domain">[('state', '=', 'confirmed')]</field>

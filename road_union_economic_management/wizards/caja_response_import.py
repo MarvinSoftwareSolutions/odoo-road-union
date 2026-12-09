@@ -3,12 +3,12 @@ import base64
 import re
 import unicodedata
 from datetime import datetime
-from io import BytesIO
 
 from odoo import models, fields, api, _
 from odoo.exceptions import UserError
 
 from .amounts import parse_amount
+from .files import open_workbook
 
 MONTH_SELECTION = [
     ('01', 'Enero'), ('02', 'Febrero'), ('03', 'Marzo'), ('04', 'Abril'),
@@ -91,18 +91,17 @@ class CajaResponseImportWizard(models.TransientModel):
         Columnas: Período | Código AIL | Nro Transacción | Nro Operación |
                   Beneficio | Nombre | Cuil | Descontado | Solicitado | Estado
         """
-        try:
-            import openpyxl
-        except ImportError:
-            raise UserError(_('La librería openpyxl no está instalada.'))
-
-        wb = openpyxl.load_workbook(BytesIO(content), data_only=True)
+        wb = open_workbook(content, _(
+            'el Excel de respuesta de la Caja de Jubilaciones, con las columnas '
+            'Período, Código AIL, Nro Transacción, Nro Operación, Beneficio, '
+            'Nombre, Cuil, Descontado, Solicitado y Estado'))
         periodo = None
         by_cuil = {}
         vistas, repetidas, errores = set(), [], []
         for numero, row in enumerate(wb.active.iter_rows(min_row=2, values_only=True), start=2):
             if not row or all(v is None for v in row):
                 continue
+            row = tuple(row) + (None,) * 10
             cuil = _digits(row[6])
             if not cuil:
                 continue
@@ -173,7 +172,9 @@ class CajaResponseImportWizard(models.TransientModel):
 
         periodo, by_cuil, repetidas = self._parse_file(base64.b64decode(self.file_data))
         if not by_cuil:
-            raise UserError(_('No se encontraron filas con CUIL en el archivo.'))
+            raise UserError(_(
+                'No se encontraron filas con CUIL en el archivo. Se espera el Excel '
+                'de respuesta de la Caja, con el CUIL en la séptima columna.'))
 
         if periodo and len(periodo) == 6:
             self.date_year = periodo[:4]
