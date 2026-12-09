@@ -142,7 +142,7 @@ class AffiliateClassBasicHistory(models.Model):
                         'row': row_idx,
                         'val': class_basic_val,
                     } + ' ' + _('Escribí solo el número de clase (por ejemplo 12).'),
-                    'rows': {'from': row_idx - 1, 'to': row_idx - 1},
+                    'rows': {'from': row_idx - 2, 'to': row_idx - 2},
                 })
                 continue
 
@@ -186,7 +186,7 @@ class AffiliateClassBasicHistory(models.Model):
                     'month': date_month,
                     'year': date_year,
                 },
-                'rows': {'from': row_idx - 1, 'to': row_idx - 1},
+                'rows': {'from': row_idx - 2, 'to': row_idx - 2},
             })
 
         # Con una fila mal no se importa ninguna: un historial cargado a
