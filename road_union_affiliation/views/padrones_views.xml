@@ -26,6 +26,10 @@
                         name="dados_de_baja"
                         domain="[('state', 'in', ['disaffiliated', 'historical'])]"
                         help="Bajas por renuncia o fallecimiento: ver columnas Fecha de baja y Motivo"/>
+                <separator/>
+                <filter string="Archivados"
+                        name="archivados"
+                        domain="[('active', '=', False)]"/>
                 <group expand="0" string="Agrupar por">
                     <filter string="Departamento"
                             name="groupby_departamento"
