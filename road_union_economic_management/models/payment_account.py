@@ -329,6 +329,11 @@ class AffiliatePaymentAccount(models.Model):
         ('draft', 'Draft'),
         ('confirmed', 'Confirmed')
     ], default='draft', string="Status")
+    summary_email_state = fields.Selection([
+        ('pending', 'Pendiente de envío'),
+        ('sent', 'Encolado para enviar'),
+        ('no_email', 'Afiliado sin email'),
+    ], string="Mail del resumen", readonly=True, copy=False)
 
     @api.depends('affiliate_id.name')
     def _compute_affiliate_name(self):
@@ -469,8 +474,15 @@ class AffiliatePaymentAccount(models.Model):
             'union_fee', 'payments', 'pension_fund', 'meta4'
         ]
         
+        to_notify = self.browse()
+        if vals.get('state') == 'confirmed' and self._summary_email_enabled():
+            to_notify = self.filtered(lambda r: r.state != 'confirmed')
+
         result = super(AffiliatePaymentAccount, self).write(vals)
-        
+
+        if to_notify:
+            super(AffiliatePaymentAccount, to_notify).write({'summary_email_state': 'pending'})
+
         if any(field in vals for field in balance_affecting_fields):
             for record in self:
                 record._compute_total_services()
@@ -485,6 +497,31 @@ class AffiliatePaymentAccount(models.Model):
                     record._update_subsequent_months_initial_balance()
         
         return result
+
+    @api.model
+    def _summary_email_enabled(self):
+        """El resumen se manda por mail solo si la tarea programada está activa."""
+        cron = self.env.ref('road_union_economic_management.cron_send_confirmed_summaries',
+                            raise_if_not_found=False)
+        return bool(cron and cron.sudo().active)
+
+    @api.model
+    def cron_send_confirmed_summaries(self, limit=50):
+        """Encola el mail del resumen de las cuentas confirmadas pendientes.
+
+        Corre aparte de la confirmación. A quien no tiene email no se le
+        arma nada y la cuenta queda marcada para que se vea.
+        """
+        template = self.env.ref('road_union_economic_management.email_template_affiliate_payment')
+        pending = self.search([('summary_email_state', '=', 'pending'),
+                               ('state', '=', 'confirmed')], limit=limit)
+        for account in pending:
+            if not account.affiliate_id.email:
+                account.summary_email_state = 'no_email'
+                continue
+            template.send_mail(account.id, force_send=False, raise_exception=False)
+            account.summary_email_state = 'sent'
+        return len(pending)
 
     @api.model
     def _affiliates_with_monthly_account(self):

@@ -172,6 +172,7 @@
                 <separator/>
                 <filter string="Borrador" name="filter_state_draft" domain="[('state', '=', 'draft')]"/>
                 <filter string="Confirmado" name="filter_state_confirmed" domain="[('state', '=', 'confirmed')]"/>
+                <filter string="Resumen sin enviar: afiliado sin email" name="filter_summary_no_email" domain="[('summary_email_state', '=', 'no_email')]"/>
                 <!-- Agrupaciones -->
                 <group expand="0" string="Agrupar por">
                     <filter string="Estado" name="group_by_state" domain="[]" context="{'group_by': 'state'}"/>
@@ -311,6 +312,7 @@
                             <field name="cuil" readonly="1"/>
                             <field name="id_benefit" readonly="1"/>
                             <field name="state"/>
+                            <field name="summary_email_state" attrs="{'invisible': [('summary_email_state', '=', False)]}"/>
                         </group>
                         <group string="Saldo Inicial">
                             <!-- Campo helper oculto -->
